@@ -8,7 +8,7 @@ public struct CodingSession: Codable, Identifiable, Sendable, Equatable {
     public fileprivate(set) var updated: Date
     // Claude also writes bookkeeping to its transcript. Use this stamp only to detect source changes.
     fileprivate var sourceModified: Date? = nil
-    fileprivate var currentTranscriptVersion: Int { source == CodingProvider.codex.rawValue ? 4 : 3 }
+    fileprivate var currentTranscriptVersion: Int { 5 }
     // Legacy archives gain tool evidence when their source is next available.
     var transcriptVersion: Int? = nil
     public var providerName: String { CodingProvider(rawValue: source)?.name ?? source }
@@ -24,6 +24,11 @@ public struct CodingMessage: Codable, Identifiable, Sendable, Equatable {
 
     public internal(set) var toolCalls: [CodingToolCall]? = nil
     public var displayedToolCalls: [CodingToolCall] { toolCalls ?? tools.map(CodingToolCall.init(name:)) }
+
+    func toolCall(at index: Int) -> CodingToolCall {
+        if let toolCalls, toolCalls.indices.contains(index) { return toolCalls[index] }
+        return CodingToolCall(name: tools[index])
+    }
 
     public internal(set) var taskNotification: CodingTaskNotification? = nil
 

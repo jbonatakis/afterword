@@ -5,7 +5,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jbonatakis/lookback.git",
       "state" : {
-        "revision" : "4e3e677033fb43b1e15a68b68197b35e3bf6a4f2"
+        "revision" : "04af93acf1363328a3a0abd20d48518206c8cd01"
       }
     }
   ],

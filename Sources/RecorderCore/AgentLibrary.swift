@@ -317,11 +317,35 @@ public final class AgentLibrary {
             guard let position = messages.firstIndex(where: { $0.id == id }) else { throw AgentFailure("Message unavailable in this view. Try recorded.") }
             start = position
         }
+        let toolIndex = args.value["tool_index"] as? Int
+        let eventIndex = args.value["event_index"] as? Int
+        if eventIndex != nil && toolIndex == nil { throw AgentFailure("event_index requires tool_index.") }
+        if let toolIndex {
+            guard args.string("message_id") != nil, args.integer("offset", default: 0) == 0,
+                  messages[start].tools.indices.contains(toolIndex) else {
+                throw AgentFailure("Specify a message_id and a valid tool_index in that message.")
+            }
+            let call = messages[start].toolCall(at: toolIndex)
+            if let eventIndex, call.events?.indices.contains(eventIndex) != true { throw AgentFailure("No such tool event.") }
+        }
         let textOffset = args.integer("text_offset", default: 0)
-        var response = try page(Array(messages.dropFirst(start)), args: args) { message in
+        let pageMessages = toolIndex == nil ? messages[start...] : messages[start...start]
+        var response = try page(Array(pageMessages), args: args) { message in
             let text = message.text.dropFirst(textOffset)
             let excerpt = text.prefix(4096)
             var item: [String: Any] = ["message_id": message.id, "role": message.role, "text": String(excerpt), "tools": message.tools]
+            if let toolIndex {
+                let call = message.toolCall(at: toolIndex)
+                if let eventIndex, let events = call.events {
+                    var event = Self.toolDetails(events[eventIndex], index: toolIndex, full: true)
+                    event["event_index"] = eventIndex
+                    item["tool_calls"] = [event]
+                } else {
+                    item["tool_calls"] = [Self.toolDetails(call, index: toolIndex, full: true)]
+                }
+            } else if !message.tools.isEmpty {
+                item["tool_calls"] = message.tools.indices.prefix(6).map { Self.toolDetails(message.toolCall(at: $0), index: $0, full: false) }
+            }
             if excerpt.endIndex < text.endIndex { item["next_text_offset"] = textOffset + excerpt.count }
             item["timestamp"] = message.timestamp.map(AgentJSON.date)
             return item
@@ -330,6 +354,36 @@ public final class AgentLibrary {
         response["revision"] = revision
         guard try AgentJSON.data(response).count <= 1_048_576 else { throw AgentFailure("Result exceeds 1 MiB. Reduce limit.") }
         return response
+    }
+
+    private static func toolDetails(_ call: CodingToolCall, index: Int, full: Bool) -> [String: Any] {
+        func clip(_ value: String?, tail: Bool = false) -> String? {
+            guard let value, !full, value.count > 320 else { return value }
+            return tail ? "…" + value.suffix(320) : value.prefix(320) + "…"
+        }
+        var detail: [String: Any] = ["tool_index": index, "name": call.name, "action": call.action.rawValue]
+        detail["subject"] = clip(call.subject)
+        detail["preview"] = clip(call.preview)
+        detail["exit_code"] = call.exitCode
+        detail["result"] = call.result
+        detail["test_outcome"] = call.testOutcome
+        detail["diagnostic"] = clip(call.diagnostic)
+        detail["output_excerpt"] = clip(call.outputExcerpt, tail: true)
+        if let paths = call.additionalPaths {
+            detail["additional_path_count"] = paths.count
+            if full { detail["additional_paths"] = Array(paths.prefix(100)) }
+        }
+        if let events = call.events {
+            detail["event_count"] = events.count
+            if full {
+                detail["events"] = events.prefix(6).enumerated().map { position, event in
+                    var value = toolDetails(event, index: index, full: false)
+                    value["event_index"] = position
+                    return value
+                }
+            }
+        }
+        return detail
     }
 
     private func searchActivity(index: LibrarySearchIndex, calls: [AgentCall], args: AgentArguments, revision: String, archive: CodingArchive?) throws -> [String: Any] {
@@ -377,7 +431,7 @@ public final class AgentLibrary {
             if browse {
                 hits = try archive.browse(from: from, to: to, project: args.string("project"), branch: args.string("branch"))
             } else {
-                let result = try index.codingSearch(query, keywordOnly: keyword, from: from, to: to, project: args.string("project"), branch: args.string("branch"), includeToolEvidence: false)
+                let result = try index.codingSearch(query, keywordOnly: keyword, from: from, to: to, project: args.string("project"), branch: args.string("branch"))
                 if codingOnly { status = result.status }
                 hits = result.hits
             }
@@ -386,6 +440,8 @@ public final class AgentLibrary {
                     "project": hit.session.project, "text": hit.text, "view": hit.archived ? "recorded" : "conversation"]
                 item["branch"] = hit.session.branch
                 item["message_id"] = hit.messageID
+                item["tool_index"] = hit.toolIndex
+                item["event_index"] = hit.eventIndex
                 item["date"] = hit.timestamp.map(AgentJSON.date)
                 item["last_activity_at"] = hit.lastActivity.map(AgentJSON.date)
                 item["tool_only_message_count"] = hit.toolOnlyMessageCount
@@ -393,6 +449,8 @@ public final class AgentLibrary {
                     item["more_passages"] = hit.passages.dropFirst().map { passage in
                         var citation: [String: Any] = ["message_id": passage.messageID, "text": passage.text,
                             "view": passage.archived ? "recorded" : "conversation"]
+                        citation["tool_index"] = passage.toolIndex
+                        citation["event_index"] = passage.eventIndex
                         citation["date"] = passage.timestamp.map(AgentJSON.date)
                         return citation
                     }

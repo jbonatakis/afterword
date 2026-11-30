@@ -828,6 +828,7 @@ private struct CodingToolDetail: View {
     var foldsPreview = false
     @State private var showScript = false
     @State private var showPaths = false
+    @State private var showOutput = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -868,6 +869,13 @@ private struct CodingToolDetail: View {
                     .font(.caption)
                     .onChange(of: matched, initial: true) { _, value in if value { showScript = true } }
                 } else { snippet }
+            }
+            if let output = call.outputExcerpt {
+                CodingToolDisclosure(isExpanded: $showOutput) {
+                    Text(verbatim: output).font(.system(.caption, design: .monospaced))
+                } label: { Text("Command output") }
+                .font(.caption)
+                .onChange(of: matched, initial: true) { _, value in if value { showOutput = true } }
             }
             if let diagnostic = call.diagnostic {
                 Text(verbatim: diagnostic).font(.system(.caption, design: .monospaced))

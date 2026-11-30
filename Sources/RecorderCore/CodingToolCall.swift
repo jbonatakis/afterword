@@ -13,6 +13,8 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
     public private(set) var additionalPaths: [String]?
     public private(set) var preview: String?
     public private(set) var result: String?
+    public private(set) var exitCode: Int?
+    public private(set) var outputExcerpt: String?
     public private(set) var diagnostic: String?
     public private(set) var testOutcome: String?
     public internal(set) var events: [CodingToolCall]?
@@ -20,7 +22,7 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
     public init(name: String) { self.name = name }
 
     public var hasDetails: Bool {
-        subject != nil || preview != nil || result != nil || diagnostic != nil || testOutcome != nil || events?.isEmpty == false
+        subject != nil || preview != nil || result != nil || outputExcerpt != nil || diagnostic != nil || testOutcome != nil || events?.isEmpty == false
     }
 
     public func nameLabel(count: Int) -> String { count == 1 ? name : "\(name) ×\(count)" }
@@ -41,7 +43,7 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
     }
 
     var searchText: String {
-        [name, subject, additionalPaths?.joined(separator: "\n"), preview, result, diagnostic, testOutcome].compactMap { $0 }.joined(separator: "\n")
+        [name, subject, additionalPaths?.joined(separator: "\n"), preview, result, diagnostic, testOutcome, outputExcerpt].compactMap { $0 }.joined(separator: "\n")
     }
 
     // Truncation is explicit in the saved value, in the disclosure, and in search.
@@ -77,13 +79,13 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
         case "Read", "read", "read_file", "view_file":
             action = .read
             subject = path(string("file_path", "path", "Path", "AbsolutePath"))
-        case "Edit", "edit", "MultiEdit":
+        case "Edit", "edit", "MultiEdit", "edit_file":
             action = .edit
-            subject = path(string("file_path", "path"))
+            subject = path(string("file_path", "path", "Path"))
             let edits = fields["edits"] as? [[String: Any]] ?? [fields]
             let parts = edits.prefix(3).compactMap { edit -> String? in
-                let before = edit["old_string"] as? String ?? edit["oldText"] as? String
-                let after = edit["new_string"] as? String ?? edit["newText"] as? String
+                let before = edit["old_string"] as? String ?? edit["oldText"] as? String ?? edit["Target"] as? String
+                let after = edit["new_string"] as? String ?? edit["newText"] as? String ?? edit["Replacement"] as? String
                 guard before != nil || after != nil else { return nil }
                 return [Self.diffLines(before, sign: "−"), Self.diffLines(after, sign: "+")].compactMap { $0 }.joined(separator: "\n")
             }
@@ -130,7 +132,7 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
             let original = Self.shellText(fields["cmd"]) ?? Self.shellText(fields["command"])
                 ?? Self.shellText(fields["CommandLine"]) ?? Self.shellText(value)
             let shellText = Self.shellText(execution?["command"]) ?? original
-            subject = Self.excerpt(shellText, characters: 500, lines: 3)
+            subject = Self.excerpt(shellText, characters: 2000, lines: 12)
             action = Self.commandAction(shellText ?? "")
             func target(_ parts: [[String: Any]]?) -> (Action, String)? {
                 guard let parts, parts.count == 1, let part = parts.first else { return nil }
@@ -160,13 +162,14 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
             if let session = Self.scalar(fields["session_id"]), let chars = fields["chars"] as? String {
                 subject = chars.isEmpty ? "Poll terminal session \(session)" : "Send input to terminal session \(session)"
             }
-        case "update_plan" where provider == CodingProvider.codex.rawValue:
+        case "update_plan" where provider == CodingProvider.codex.rawValue,
+             "update_steps" where provider == CodingProvider.antigravity.rawValue:
             subject = Self.excerpt(string("explanation"), characters: 240, lines: 2)
-            if let steps = fields["plan"] as? [[String: Any]] {
-                preview = Self.excerpt(steps.prefix(8).compactMap { item in
-                    guard let step = Self.excerpt(item["step"] as? String, characters: 160, lines: 1) else { return nil }
+            if let steps = (fields["plan"] ?? fields["steps"]) as? [[String: Any]] {
+                preview = Self.excerpt(steps.prefix(64).compactMap { item in
+                    guard let step = Self.excerpt((item["step"] ?? item["title"]) as? String, characters: 160, lines: 1) else { return nil }
                     return [Self.excerpt(item["status"] as? String, characters: 25, lines: 1), step].compactMap { $0 }.joined(separator: " · ")
-                }.joined(separator: "\n") + (steps.count > 8 ? "\n…" : ""))
+                }.joined(separator: "\n") + (steps.count > 64 ? "\n…" : ""), characters: 8192, lines: 64)
             }
         case "request_user_input", "request_user_input_async":
             if let questions = fields["questions"] as? [[String: Any]] {
@@ -229,6 +232,7 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
         let words = command.split(whereSeparator: \.isWhitespace)
         guard let executable = words.first else { return .command }
         if ["rg", "grep"].contains(executable) { return .search }
+        if words.starts(with: ["npx", "vitest", "run"]) || words.starts(with: ["vitest", "run"]) { return .test }
         if ["pytest", "cargo-nextest"].contains(executable) { return .test }
         if ["swift", "cargo", "go", "npm", "yarn", "pnpm"].contains(executable), words.dropFirst().first == "test" { return .test }
         if ["python", "python3"].contains(executable), words.dropFirst().starts(with: ["-m", "pytest"]) { return .test }
@@ -242,7 +246,10 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
 
     mutating func receive(output: Data?, isError: Bool, reportedExit: Int? = nil) {
         guard action == .command || action == .test || action == .search else {
-            result = reportedExit.map { "Exit \($0)" } ?? (isError ? "Tool reported an error" : nil)
+            exitCode = reportedExit
+            if let reportedExit { result = "Exit \(reportedExit)" }
+            else if isError { result = "Tool reported an error" }
+            else if output != nil { result = "Result recorded" }
             return
         }
         let value = Self.json(output)
@@ -261,6 +268,17 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
                 if line.hasPrefix("Process exited with code ") { exitCode = Int(line.dropFirst("Process exited with code ".count)); break }
             }
         }
+        if let text, action == .command || action == .test {
+            // Keep the end of long output so the runner's final report survives progress chatter.
+            let tail = text.suffix(8192)
+            let clean = String(tail).replacingOccurrences(of: #"\x1B\[[0-?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                .trimmingCharacters(in: .newlines)
+            if !clean.isEmpty {
+                outputExcerpt = (tail.startIndex != text.startIndex || clean.count > 4096 ? "…\n" : "") + clean.suffix(4096)
+            }
+        }
+        self.exitCode = exitCode
         var facts: [String] = []
         if let exitCode { facts.append("Exit \(exitCode)") }
         if isError && (exitCode == nil || exitCode == 0) { facts.append("Tool reported an error") }
@@ -288,6 +306,18 @@ public struct CodingToolCall: Codable, Equatable, Sendable {
         let tail = String(output.suffix(24000)).replacingOccurrences(of: #"\x1B\[[0-9;]*m"#, with: "", options: .regularExpression)
         let lines = tail.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         var passed = false, failed = false
+        // Both final totals matter: a live report can show all tests in one file passing
+        // while another file is still running.
+        if let files = lines.last(where: { $0.hasPrefix("Test Files ") }),
+           let tests = lines.last(where: { $0.hasPrefix("Tests ") }) {
+            func allPassed(_ summary: Substring) -> Bool {
+                let words = summary.split(whereSeparator: \.isWhitespace)
+                guard words.count == 3, words[1] == "passed", let count = Int(words[0]), count > 0 else { return false }
+                return words[2] == "(\(count))"
+            }
+            passed = allPassed(files.dropFirst("Test Files".count)) && allPassed(tests.dropFirst("Tests".count))
+            failed = tests.range(of: #"\b[1-9]\d* failed\b"#, options: .regularExpression) != nil
+        }
         for line in lines {
             if line.hasPrefix("Test Suite 'All tests' passed") || line.hasPrefix("Test Suite 'Selected tests' passed") || line.range(of: #"^✔ Test run with [1-9][0-9]* tests?.* passed"#, options: .regularExpression) != nil { passed = true }
             if line.hasPrefix("Test Suite 'All tests' failed") || line.hasPrefix("Test Suite 'Selected tests' failed") || line.hasPrefix("✘ Test run with ") { failed = true }
