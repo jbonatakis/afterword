@@ -18,7 +18,7 @@
 			"repositoryURL" = "https://github.com/jbonatakis/lookback.git";
 			"requirement" = {
 				"kind" = "revision";
-				"revision" = "4e3e677033fb43b1e15a68b68197b35e3bf6a4f2";
+				"revision" = "11a6242283292ab2d325740663894067ff5d4bf2";
 			};
 		};
 		"375BC5E7FF94B877A9021F8F" = {

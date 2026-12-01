@@ -562,7 +562,7 @@ final class CodingIntegrationTests: XCTestCase {
         let calls = try XCTUnwrap(batch().toolCalls)
         XCTAssertEqual(calls.map(\.action), [.read, .test, .other])
         XCTAssertEqual(calls[0].subject, "Source/Orchard.swift")
-        XCTAssertNil(calls[0].result)
+        XCTAssertEqual(calls[0].result, "Result recorded")
         XCTAssertEqual(calls[1].testOutcome, "failed")
         XCTAssertEqual(calls[1].diagnostic, "OrchardTests.swift:9: error: expected 1 row, got 2")
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(calls), as: UTF8.self).contains("Secret"))
@@ -580,13 +580,72 @@ final class CodingIntegrationTests: XCTestCase {
         try AgentAccessStore.save(.init(enabled: true, allowCodingSessions: true), directory: root)
         let agent = AgentLibrary(directory: root)
         let shared = try agent.call("search_activity", arguments: ["source": "coding", "query": "OrchardTests", "mode": "keyword"])
-        XCTAssertEqual(shared["total"] as? Int, 0)
+        XCTAssertEqual(shared["total"] as? Int, 1)
         let page = try agent.call("get_coding_session", arguments: ["session_id": id, "message_id": "batch", "limit": 1])
-        XCTAssertFalse(String(describing: page).contains("Orchard"))
+        XCTAssertTrue(String(describing: page).contains("Orchard"))
+        XCTAssertFalse(String(describing: page).contains("Secret"))
         XCTAssertFalse(try archive.embeddingChunks().contains { $0.text.contains("Orchard") })
 
         try archive.removeProject(project)
         XCTAssertTrue(try db.rows("SELECT session FROM coding_tool_text").isEmpty)
+    }
+
+    func testAgentCanFollowAntigravityPlanAndCheckResultsFromSearch() throws {
+        let uuid = UUID().uuidString
+        let logs = source.appendingPathComponent("brain/\(uuid)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let catalog = try SearchDatabase(url: source.appendingPathComponent("conversation_summaries.db"), durable: true)
+        try catalog.execute("CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, last_modified_time)")
+        try catalog.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?)",
+                            [uuid, "Eval harness", #"["file:///projects/example"]"#, "2026-11-30"])
+        let rows = #"""
+        {"step_index":0,"type":"USER_INPUT","content":"Implement the eval harness"}
+        {"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run evals:typecheck"}},{"name":"run_command","args":{"CommandLine":"npx vitest run"}}]}
+        {"step_index":2,"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\n\nCommand output:\n> tsc -p evals/tsconfig.json --noEmit"}
+        {"step_index":3,"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\n\nCommand output:\n Test Files 0 passed (3)\n Tests 0 passed (0)\n Test Files 3 passed (3)\n Tests 9 passed (9)"}
+        {"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"Inspect contracts","status":"done"},{"title":"Build harness","status":"done"},{"title":"Define schema","status":"done"},{"title":"Build runner","status":"done"},{"title":"Add scenarios","status":"done"},{"title":"Verify build","status":"done"}]}}]}
+        {"step_index":5,"type":"GENERIC","status":"DONE","content":"OK"}
+        {"step_index":6,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm test"}}]}
+        """#
+        try Data(rows.utf8).write(to: logs.appendingPathComponent("transcript_full.jsonl"))
+        let archive = try CodingArchive(directory: archived)
+        try archive.setEnabled(true, for: .antigravity)
+        try archive.addProject(project)
+        let agy = AntigravityReader(directory: source)
+        try archive.synchronize(reader: agy)
+        let session = try XCTUnwrap(archive.sessions().first)
+        // The source mtime does not change when the app upgrades.
+        let db = try SearchDatabase(url: archived.appendingPathComponent("History.sqlite"), durable: true)
+        try db.execute("UPDATE sessions SET info=json_set(info,'$.transcriptVersion',3), history=json_remove(history,'$.messages[1].toolCalls')")
+        try db.execute("DELETE FROM coding_tool_text")
+        try archive.synchronize(reader: agy)
+
+        let agent = AgentLibrary(directory: root)
+        let search: [String: Any] = ["source": "coding", "mode": "keyword", "query": "tsconfig"]
+        try AgentAccessStore.save(.init(enabled: true, allowCodingSessions: true), directory: root)
+        let found = try XCTUnwrap((agent.call("search_activity", arguments: search)["items"] as? [[String: Any]])?.first)
+        XCTAssertEqual(found["session_id"] as? String, session.id)
+        XCTAssertEqual(found["message_id"] as? String, "step-1")
+        XCTAssertEqual(found["tool_index"] as? Int, 0)
+        func call(_ message: String, _ index: Int) throws -> [String: Any] {
+            let page = try agent.call("get_coding_session", arguments: ["session_id": session.id, "message_id": message, "tool_index": index])
+            let item = try XCTUnwrap((page["items"] as? [[String: Any]])?.first)
+            return try XCTUnwrap((item["tool_calls"] as? [[String: Any]])?.first)
+        }
+        let typecheck = try call("step-1", 0), tests = try call("step-1", 1)
+        XCTAssertEqual(typecheck["exit_code"] as? Int, 0)
+        XCTAssertEqual(typecheck["result"] as? String, "Exit 0")
+        XCTAssertTrue((typecheck["output_excerpt"] as? String)?.contains("tsc -p") == true)
+        XCTAssertEqual(tests["subject"] as? String, "npx vitest run")
+        XCTAssertEqual(tests["test_outcome"] as? String, "passed")
+        XCTAssertTrue((tests["output_excerpt"] as? String)?.contains("Tests 9 passed (9)") == true)
+        let plan = try XCTUnwrap(try call("step-4", 0)["preview"] as? String)
+        XCTAssertEqual(plan.components(separatedBy: "\n"), ["Inspect contracts", "Build harness", "Define schema", "Build runner", "Add scenarios", "Verify build"].map { "done · " + $0 })
+        XCTAssertNil(try call("step-6", 0)["result"])
+        XCTAssertThrowsError(try call("step-1", 2))
+        try AgentAccessStore.save(.init(enabled: true), directory: root)
+        XCTAssertThrowsError(try call("step-1", 1))
+        XCTAssertThrowsError(try agent.call("search_activity", arguments: search))
     }
 
     func testCodexScriptIndexesReportedCommandsWithoutGuessingAboutOverlappingCalls() throws {
@@ -620,6 +679,18 @@ final class CodingIntegrationTests: XCTestCase {
         XCTAssertEqual(hit.messageID, "wrapper")
         XCTAssertEqual(hit.toolIndex, 0)
         XCTAssertEqual(hit.eventIndex, 1)
+
+        try AgentAccessStore.save(.init(enabled: true, allowCodingSessions: true), directory: root)
+        let agent = AgentLibrary(directory: root)
+        let matches = try agent.call("search_activity", arguments: ["source": "coding", "query": "plumfixture", "mode": "keyword"])
+        let citation = try XCTUnwrap((matches["items"] as? [[String: Any]])?.first)
+        XCTAssertEqual(citation["event_index"] as? Int, 1)
+        let location: [String: Any] = ["session_id": history.session.id, "message_id": "wrapper", "tool_index": 0, "event_index": 1]
+        let focused = try XCTUnwrap((agent.call("get_coding_session", arguments: location)["items"] as? [[String: Any]])?.first)
+        let event = try XCTUnwrap((focused["tool_calls"] as? [[String: Any]])?.first)
+        XCTAssertEqual(event["test_outcome"] as? String, "failed")
+        XCTAssertEqual(event["event_index"] as? Int, 1)
+        XCTAssertThrowsError(try agent.call("get_coding_session", arguments: ["session_id": history.session.id, "tool_index": 0]))
     }
 
     func testOpeningLegacyCodexSessionRecoversOnlyItsExecDetails() throws {
@@ -751,6 +822,13 @@ final class CodingIntegrationTests: XCTestCase {
             shell.receive(output: try JSONEncoder().encode(output), isError: false)
             return shell
         }
+        let partialVitest = try result("npx vitest run", "Test Files 1 passed (3)\nTests 5 passed (5)")
+        XCTAssertNil(partialVitest.testOutcome)
+        let failedVitest = try result("vitest run", "Test Files 1 failed (3)\nTests 1 failed | 8 passed (9)")
+        XCTAssertEqual(failedVitest.testOutcome, "failed")
+        let long = try result("npm run build", String(repeating: "progress\n", count: 2000) + "final status")
+        XCTAssertTrue(long.outputExcerpt?.hasPrefix("…") == true)
+        XCTAssertTrue(long.outputExcerpt?.hasSuffix("final status") == true)
         let shell = try result("swift test | tee log", "Test Suite 'All tests' passed")
         XCTAssertEqual(shell.action, .command)
         XCTAssertNil(shell.testOutcome)

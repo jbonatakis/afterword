@@ -31,7 +31,7 @@ struct AgentAccessSettings: View {
                     Toggle("Share imported coding sessions", isOn: Binding(get: { configuration.allowCodingSessions }, set: { allowed in
                         var next = configuration; next.allowCodingSessions = allowed; save(next)
                     })).disabled(!configuration.enabled)
-                    Text("Includes saved prompts, replies, project paths, and tool names from imported projects.")
+                    Text("Includes saved prompts, replies, project paths, tool calls, selected arguments, plan updates, and command output excerpts from imported projects.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if library.sources.contains(.recordings) {

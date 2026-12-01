@@ -1266,7 +1266,7 @@ import Lookback
         let log = #"""
         {"type":"user","uuid":"prompt","cwd":"/work/afterword","timestamp":"2026-11-20T15:00:00Z","message":{"content":"Why does the conversation show the same tool call twice?"}}
         {"type":"assistant","uuid":"work","parentUuid":"prompt","message":{"id":"work","content":[{"type":"text","text":"I’ll trace the grouping logic and run the focused test."},{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"/work/afterword/Sources/CodingSessions.swift"}},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"swift test --filter ConversationRowTests"}},{"type":"tool_use","id":"edit","name":"Edit","input":{"file_path":"/work/afterword/Sources/CodingSessions.swift","old_string":"rows.append(row)","new_string":"if seen.insert(row.id).inserted { rows.append(row) }"}},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"swift test --filter ConversationRowTests"}}]}}
-        {"type":"user","uuid":"results","parentUuid":"work","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"ConversationRowTests.swift:42: error: expected 1 row, got 2\nTest Suite 'All tests' failed at 10:00"},{"type":"tool_result","tool_use_id":"t2","content":"Test Suite 'All tests' passed at 10:01"}]}}
+        {"type":"user","uuid":"results","parentUuid":"work","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"ConversationRowTests.swift:42: error: expected 1 row, got 2\nTest Suite 'All tests' failed at 10:00\nVerification finished"},{"type":"tool_result","tool_use_id":"t2","content":"Test Suite 'All tests' passed at 10:01"}]}}
         {"type":"assistant","uuid":"reply","parentUuid":"results","message":{"content":"The same row ID appeared twice. The grouping code now keeps its first occurrence."}}
         {"type":"custom-title","customTitle":"Duplicate rows in the conversation"}
         """#
@@ -1327,7 +1327,7 @@ import Lookback
         let examples: [(String, CodingSession, CodingHit?, [String])] = [
             ("collapsed", session, nil, ["test runs"]),
             ("archive", session, nil, ["Names only", "1 edit"]),
-            ("expanded", session, hit, ["test runs", "expected 1 row"]),
+            ("expanded", session, hit, ["test runs", "expected 1 row", "Verification finished"]),
             ("codex", scriptHit.session, scriptHit, ["3 scripts", "swift build", "Build artifacts verified", "Finished checks"])
         ]
         for (label, example, selection, expected) in examples {
